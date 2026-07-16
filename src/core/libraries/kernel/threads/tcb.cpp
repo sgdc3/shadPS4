@@ -136,6 +136,20 @@ void* PS4_SYSV_ABI TlsGetAddr(TlsIndex* index) {
     auto& dl = Core::CurProc().p_dynlib;
     const auto module_index = index->ti_module;
     const auto offset = index->ti_offset;
+
+    // Fast path with no lock: the DTV is per thread and only changes under the lock below, so
+    // when it is current for the loaded-module generation and the block exists, the read is
+    // safe. A module load or unload bumps the generation and sends callers to the slow path.
+    {
+        const auto* dtv_table = Core::GetTcbBase()->tcb_dtv;
+        if (dtv_table[0].counter == g_tls_generation.load(std::memory_order_acquire) &&
+            module_index != 0 && module_index <= dtv_table[1].counter) {
+            if (u8* addr = dtv_table[module_index + 1].pointer) {
+                return addr + offset;
+            }
+        }
+    }
+
     std::scoped_lock lk{dl.sx_bind};
 
     if (module_index == 0 || module_index > dl.tls_max) {
