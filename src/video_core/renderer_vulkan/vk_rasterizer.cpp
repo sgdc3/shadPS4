@@ -965,6 +965,14 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
                 image_id = depth_image_id;
                 image = &texture_cache.GetImage(image_id);
             }
+            if (image->info.props.is_depth) {
+                // A color view cannot alias the depth/stencil image; serve it from a staged stencil
+                // copy.
+                if (auto copy_id = texture_cache.FindStencilAliasColorCopy(image_id, desc)) {
+                    image_id = copy_id;
+                    image = &texture_cache.GetImage(image_id);
+                }
+            }
             if (desc.IsSubrectTexture(image->info)) {
                 continue;
             }
@@ -1015,7 +1023,8 @@ void Rasterizer::BindTextures(u32 num_images) {
             continue;
         }
         auto& image = texture_cache.GetImage(image_id);
-        if (!image.IsRegistered()) {
+        // Staged stencil copies have no guest address and are never registered.
+        if (!image.IsRegistered() && image.info.guest_address != 0) {
             image.binding = {};
             image_id = texture_cache.FindImage(desc);
         }
@@ -1042,7 +1051,7 @@ void Rasterizer::BindTextures(u32 num_images) {
             bound_images.emplace_back(image_id);
 
             auto& image = texture_cache.GetImage(image_id);
-            DEBUG_ASSERT(image.IsRegistered());
+            DEBUG_ASSERT(image.IsRegistered() || image.info.guest_address == 0);
 
             if (desc.IsSubrectTexture(image.info)) {
                 auto& backing = image.FindBacking({desc.info.size.width, desc.info.size.height, 1},

@@ -67,6 +67,7 @@ public:
                           const VideoCore::SubresourceRange& sub_range);
 
     void RefreshSubrect(VideoCore::Image& image, const VideoCore::ImageInfo& info);
+    void CopyStencilToColor(VideoCore::Image* src, VideoCore::Image* dst, u32 pack);
 
     void ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
                       const VideoCore::SubresourceRange& src_range,
