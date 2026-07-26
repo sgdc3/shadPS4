@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "common/logging/log.h"
+#include "core/emulator_settings.h"
 #include "core/libraries/error_codes.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/np/np_error.h"
@@ -17,6 +18,8 @@
 #include "core/libraries/np/np_utility/np_utility_ctx.h"
 
 namespace Libraries::Np::NpUtility {
+
+static bool g_shadnet_enabled = false;
 
 std::mutex g_lookup_mutex;
 std::map<OrbisNpLookupTitleCtxId, LookupTitleCtx> g_lookup_title_ctxs;
@@ -465,12 +468,39 @@ s32 PS4_SYSV_ABI sceNpBandwidthTestDownloadOnlyInitStart() {
     return ORBIS_OK;
 }
 
-s32 PS4_SYSV_ABI sceNpBandwidthTestGetStatus() {
-    LOG_ERROR(Lib_NpUtility, "(STUBBED) called");
+// Signed in, a title polls GetStatus until it reports 2 (finished) and reads the result from
+// Shutdown. Nothing measures a real link, so report an instantly finished test with a nominal
+// bandwidth. Signatures recovered from call sites; the result layout is {up, down, result, pad}.
+struct OrbisNpBandwidthTestResult {
+    double upload_bps;
+    double download_bps;
+    s32 result;
+    s32 padding;
+};
+
+static bool IsBandwidthTestAvailable() {
+    return g_shadnet_enabled && Libraries::Np::NpHandler::GetInstance().IsAnySignedIn();
+}
+
+s32 PS4_SYSV_ABI sceNpBandwidthTestGetStatus(s32 /*id*/, s32* status) {
+    if (!IsBandwidthTestAvailable()) {
+        return ORBIS_NP_ERROR_SIGNED_OUT;
+    }
+    if (status == nullptr) {
+        return ORBIS_NP_ERROR_INVALID_ARGUMENT;
+    }
+    *status = 2; // SCE_NP_BANDWIDTH_TEST_STATUS_FINISHED
     return ORBIS_OK;
 }
 
+// A bandwidth test measures against a real online service and nothing backs one here. The stub
+// answered OK with no status, which a title reads as a test still running, so it polls GetStatus
+// forever. A signed-out console fails the call, so do the same without a user.
 s32 PS4_SYSV_ABI sceNpBandwidthTestInitStart() {
+    if (!IsBandwidthTestAvailable()) {
+        LOG_DEBUG(Lib_NpUtility, "signed out");
+        return ORBIS_NP_ERROR_SIGNED_OUT;
+    }
     LOG_ERROR(Lib_NpUtility, "(STUBBED) called");
     return ORBIS_OK;
 }
@@ -485,8 +515,13 @@ s32 PS4_SYSV_ABI sceNpBandwidthTestInitStartUpload() {
     return ORBIS_OK;
 }
 
-s32 PS4_SYSV_ABI sceNpBandwidthTestShutdown() {
-    LOG_ERROR(Lib_NpUtility, "(STUBBED) called");
+s32 PS4_SYSV_ABI sceNpBandwidthTestShutdown(s32 /*id*/, OrbisNpBandwidthTestResult* result) {
+    if (result != nullptr) {
+        result->upload_bps = 10000000.0;
+        result->download_bps = 10000000.0;
+        result->result = 0;
+        result->padding = 0;
+    }
     return ORBIS_OK;
 }
 
@@ -951,6 +986,8 @@ s32 PS4_SYSV_ABI sceNpWordFilterWaitAsync(OrbisNpWordFilterRequestId reqId, s32*
 }
 
 void RegisterLib(HleModuleDefinition& module) {
+    g_shadnet_enabled = EmulatorSettings.IsShadNetEnabled();
+
     auto& lib = module.AddLibrary("libSceNpUtility", 1, "libSceNpUtility");
     lib.Export<&sceNpAppInfoIntAbortRequest>("Y797Sw9-jqY");
     lib.Export<&sceNpAppInfoIntCheckAvailability>("UUhI+IUMrcE");
