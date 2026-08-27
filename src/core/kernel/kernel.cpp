@@ -284,7 +284,7 @@ KernelError MemoryManager::MapMemory(VAddr* out_addr, u64 size, MemoryProt prot,
     } else {
         ASSERT(fd != -1);
         auto* table = Common::Singleton<Core::FileSys::HandleTable>::Instance();
-        auto* file = table->GetFile(fd);
+        auto file = table->GetFile(fd);
         if (!file) {
             return KernelError::BadF;
         }
@@ -329,7 +329,7 @@ KernelError MemoryManager::MapMemory(VAddr* out_addr, u64 size, MemoryProt prot,
                 vnode_object = object;
             }
             object->ExtendSize(offset + size);
-            object->vnode.file = file;
+            object->vnode.file = file.get();
             break;
         }
         case Core::FileSys::FileType::Blockpool: {

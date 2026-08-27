@@ -923,7 +923,7 @@ void RegisterMemory(HleModuleDefinition& module) {
 
     g_dmem_fd = h->CreateHandle();
     g_dmem_device = Core::Devices::DmemDevice::Create(g_dmem_fd, nullptr, 0, 0);
-    auto* file = h->GetFile(g_dmem_fd);
+    auto file = h->GetFile(g_dmem_fd);
     file->is_opened = true;
     file->type = Core::FileSys::FileType::Device;
     file->device = g_dmem_device;

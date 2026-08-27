@@ -697,7 +697,7 @@ std::optional<std::vector<u8>> MntPoints::ReadFile(std::string_view guest_path) 
 int HandleTable::CreateHandle() {
     std::scoped_lock lock{m_mutex};
 
-    auto* file = new File{};
+    auto file = std::make_shared<File>();
     file->is_opened = false;
 
     int existingFilesNum = m_files.size();
@@ -719,30 +719,27 @@ int HandleTable::CreateHandle() {
     return m_files.size() - 1;
 }
 
-File* HandleTable::UnrefHandle(int d) {
-    File* to_delete = nullptr;
-    {
-        std::scoped_lock lock{m_mutex};
-        if (d < 0 || static_cast<size_t>(d) >= m_files.size()) {
-            return nullptr;
-        }
-        auto* file = m_files[d];
-        if (!file) {
-            return nullptr;
-        }
-        m_files[d] = nullptr;
-        if (static_cast<size_t>(d) < m_fd_flags.size()) {
-            m_fd_flags[d] = 0;
-        }
-        if (--file->ref_count == 0) {
-            to_delete = file;
-        }
+std::shared_ptr<File> HandleTable::UnrefHandle(int d) {
+    std::scoped_lock lock{m_mutex};
+    if (d < 0 || static_cast<size_t>(d) >= m_files.size()) {
+        return nullptr;
     }
-    return to_delete;
+    auto file = std::move(m_files[d]);
+    if (!file) {
+        return nullptr;
+    }
+    if (static_cast<size_t>(d) < m_fd_flags.size()) {
+        m_fd_flags[d] = 0;
+    }
+    if (--file->ref_count == 0) {
+        return file;
+    }
+    return nullptr;
 }
 
 void HandleTable::DeleteHandle(int d) {
-    delete UnrefHandle(d);
+    // Only drop the table's reference; a thread that looked the handle up keeps the File alive.
+    UnrefHandle(d);
 }
 
 int HandleTable::DuplicateHandleFrom(int old_fd, int min_fd, bool cloexec) {
@@ -750,7 +747,7 @@ int HandleTable::DuplicateHandleFrom(int old_fd, int min_fd, bool cloexec) {
     if (old_fd < 0 || static_cast<size_t>(old_fd) >= m_files.size()) {
         return -1;
     }
-    auto* file = m_files[old_fd];
+    const auto file = m_files[old_fd];
     if (!file) {
         return -1;
     }
@@ -791,13 +788,14 @@ int HandleTable::DuplicateHandleFrom(int old_fd, int min_fd, bool cloexec) {
 }
 
 int HandleTable::DuplicateHandleTo(int old_fd, int target_fd, bool cloexec) {
-    File* to_delete = nullptr;
+    // A File whose last descriptor is replaced is destroyed after the lock is released.
+    std::shared_ptr<File> to_delete;
     {
         std::scoped_lock lock{m_mutex};
         if (old_fd < 0 || static_cast<size_t>(old_fd) >= m_files.size()) {
             return -1;
         }
-        auto* file = m_files[old_fd];
+        const auto file = m_files[old_fd];
         if (!file) {
             return -1;
         }
@@ -811,7 +809,7 @@ int HandleTable::DuplicateHandleTo(int old_fd, int target_fd, bool cloexec) {
         if (static_cast<size_t>(target_fd) >= m_files.size()) {
             m_files.resize(target_fd + 1, nullptr);
             m_fd_flags.resize(target_fd + 1, 0);
-        } else if (auto* old_file = m_files[target_fd]) {
+        } else if (const auto old_file = m_files[target_fd]) {
             if (--old_file->ref_count == 0) {
                 to_delete = old_file;
             }
@@ -820,7 +818,6 @@ int HandleTable::DuplicateHandleTo(int old_fd, int target_fd, bool cloexec) {
         m_fd_flags[target_fd] = cloexec ? 1 : 0;
         file->ref_count++;
     }
-    delete to_delete;
     return target_fd;
 }
 
@@ -843,7 +840,7 @@ void HandleTable::SetFdFlags(int d, s32 flags) {
     m_fd_flags[d] = flags & 1;
 }
 
-File* HandleTable::GetFile(int d) {
+std::shared_ptr<File> HandleTable::GetFile(int d) {
     std::scoped_lock lock{m_mutex};
     if (d < 0 || d >= m_files.size()) {
         return nullptr;
@@ -851,7 +848,7 @@ File* HandleTable::GetFile(int d) {
     return m_files.at(d);
 }
 
-File* HandleTable::GetSocket(int d) {
+std::shared_ptr<File> HandleTable::GetSocket(int d) {
     std::scoped_lock lock{m_mutex};
     if (d < 0 || d >= m_files.size()) {
         return nullptr;
@@ -870,7 +867,7 @@ std::vector<int> HandleTable::GetSocketHandles() {
     std::scoped_lock lock{m_mutex};
     std::vector<int> handles;
     for (int index = 0; index < m_files.size(); index++) {
-        const auto* file = m_files.at(index);
+        const auto& file = m_files.at(index);
         if (file && file->type == Core::FileSys::FileType::Socket) {
             handles.push_back(index);
         }
@@ -878,9 +875,9 @@ std::vector<int> HandleTable::GetSocketHandles() {
     return handles;
 }
 
-File* HandleTable::GetFile(const std::filesystem::path& host_name) {
+std::shared_ptr<File> HandleTable::GetFile(const std::filesystem::path& host_name) {
     std::scoped_lock lock{m_mutex};
-    for (auto* file : m_files) {
+    for (const auto& file : m_files) {
         if (file != nullptr && file->m_host_name == host_name) {
             return file;
         }
@@ -891,7 +888,7 @@ File* HandleTable::GetFile(const std::filesystem::path& host_name) {
 void HandleTable::CreateStdHandles() {
     auto setup = [this](const char* path, auto* device) {
         int fd = CreateHandle();
-        auto* file = GetFile(fd);
+        auto file = GetFile(fd);
         file->is_opened = true;
         file->type = FileType::Device;
         file->m_guest_name = path;
@@ -906,7 +903,8 @@ void HandleTable::CreateStdHandles() {
 
 int HandleTable::GetFileDescriptor(File* file) {
     std::scoped_lock lock{m_mutex};
-    auto it = std::find(m_files.begin(), m_files.end(), file);
+    const auto it = std::find_if(m_files.begin(), m_files.end(),
+                                 [file](const auto& slot) { return slot.get() == file; });
 
     if (it != m_files.end()) {
         return std::distance(m_files.begin(), it);
@@ -915,8 +913,13 @@ int HandleTable::GetFileDescriptor(File* file) {
 }
 
 void HandleTable::FlushAll() {
-    std::scoped_lock lock{m_mutex};
-    for (auto* file : m_files) {
+    // Flush outside the table lock so a slow flush does not stall every file lookup.
+    std::vector<std::shared_ptr<File>> files;
+    {
+        std::scoped_lock lock{m_mutex};
+        files = m_files;
+    }
+    for (const auto& file : files) {
         if (file != nullptr && file->is_opened) {
             std::scoped_lock lk{file->m_mutex};
             if (file->type == FileType::Device && file->device) {
