@@ -113,17 +113,16 @@ void MntPoints::Mount(const std::filesystem::path& host_folder, const std::strin
                       bool read_only) {
     std::scoped_lock lock{m_mutex};
     const auto guest_folder_sanitized = RemoveTrailingSlashes(guest_folder);
-    auto it = std::find_if(m_mnt_pairs.begin(), m_mnt_pairs.end(), [&](const MntPair& pair) {
-        return pair.mount == guest_folder_sanitized;
-    });
+    auto it = std::find_if(m_mnt_pairs.begin(), m_mnt_pairs.end(),
+                           [&](const auto& pair) { return pair->mount == guest_folder_sanitized; });
     if (it != m_mnt_pairs.end()) {
-        if (it->host_path == host_folder && it->read_only == read_only) {
+        if ((*it)->host_path == host_folder && (*it)->read_only == read_only) {
             LOG_DEBUG(Kernel_Fs, "Mount point {} already mounted to {}, skipping",
                       guest_folder_sanitized, host_folder.string());
             return;
         }
         LOG_INFO(Kernel_Fs, "Replacing mount point {} (old: {}, new: {})", guest_folder_sanitized,
-                 it->host_path.string(), host_folder.string());
+                 (*it)->host_path.string(), host_folder.string());
         m_mnt_pairs.erase(it);
     }
 
@@ -156,20 +155,22 @@ void MntPoints::Mount(const std::filesystem::path& host_folder, const std::strin
     ASSERT_MSG(base, "Mount: base path does not resolve to a backend: {}", host_folder.string());
     stack.push_back(std::move(base));
 
-    m_mnt_pairs.emplace_back(host_folder, guest_folder_sanitized, read_only, std::move(stack));
+    m_mnt_pairs.push_back(std::make_shared<MntPair>(host_folder, guest_folder_sanitized, read_only,
+                                                    std::move(stack)));
     // Keep mounts sorted by prefix length in descending order for longest-prefix matching.
-    std::stable_sort(
-        m_mnt_pairs.begin(), m_mnt_pairs.end(),
-        [](const MntPair& a, const MntPair& b) { return a.mount.size() > b.mount.size(); });
+    std::stable_sort(m_mnt_pairs.begin(), m_mnt_pairs.end(), [](const auto& a, const auto& b) {
+        return a->mount.size() > b->mount.size();
+    });
     LOG_INFO(Kernel_Fs, "Mounted '{}' -> '{}'", guest_folder_sanitized, host_folder.string());
 }
 
 void MntPoints::Unmount(const std::string& guest_folder) {
     std::scoped_lock lock{m_mutex};
     const auto guest_folder_sanitized = RemoveTrailingSlashes(guest_folder);
-    auto it = std::remove_if(m_mnt_pairs.begin(), m_mnt_pairs.end(), [&](const MntPair& pair) {
-        return pair.mount == guest_folder_sanitized;
-    });
+    auto it = std::remove_if(m_mnt_pairs.begin(), m_mnt_pairs.end(),
+                             [&](const std::shared_ptr<MntPair>& pair) {
+                                 return pair->mount == guest_folder_sanitized;
+                             });
     m_mnt_pairs.erase(it, m_mnt_pairs.end());
 }
 
@@ -216,7 +217,7 @@ std::filesystem::path MntPoints::GetHostPath(std::string_view path, bool* is_rea
         return "/";
     }
 
-    const auto* mount = GetMount(corrected_path);
+    const auto mount = GetMount(corrected_path);
     if (!mount) {
         return "";
     }
@@ -373,10 +374,10 @@ std::vector<std::string> MntPoints::CollectChildMountSegments(std::string_view d
     std::vector<std::string> result;
     std::unordered_set<std::string> seen;
     for (const auto& mount : m_mnt_pairs) {
-        if (!mount.mount.starts_with(prefix) || mount.mount.size() <= prefix.size()) {
+        if (!mount->mount.starts_with(prefix) || mount->mount.size() <= prefix.size()) {
             continue;
         }
-        const std::string_view rest = std::string_view{mount.mount}.substr(prefix.size());
+        const std::string_view rest = std::string_view{mount->mount}.substr(prefix.size());
         const size_t slash = rest.find('/');
         std::string seg{slash == std::string_view::npos ? rest : rest.substr(0, slash)};
         if (!seg.empty() && seen.insert(seg).second) {
@@ -527,12 +528,14 @@ bool MntPoints::IsDirectory(std::string_view guest_path) {
 
 void MntPoints::InvalidateCache(std::string_view guest_path) {
     if (guest_path.empty()) {
+        std::vector<std::shared_ptr<MntPair>> mounts;
         {
             std::scoped_lock lock{m_mutex};
             path_cache.clear();
+            mounts = m_mnt_pairs;
         }
-        for (const auto& mount : m_mnt_pairs) {
-            for (const auto& backend : mount.backends) {
+        for (const auto& mount : mounts) {
+            for (const auto& backend : mount->backends) {
                 backend->InvalidateCache();
             }
         }
@@ -555,7 +558,7 @@ void MntPoints::InvalidateCache(std::string_view guest_path) {
             }
         }
     }
-    if (const auto* mount = GetMount(path_str)) {
+    if (const auto mount = GetMount(path_str)) {
         const auto rel = RelativeToMount(path_str, *mount);
         for (const auto& backend : mount->backends) {
             backend->InvalidateCache(rel);

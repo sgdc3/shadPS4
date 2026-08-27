@@ -98,17 +98,20 @@ public:
 
     /// Invalidates path and case caches for the given guest path or all caches if empty.
     void InvalidateCache(std::string_view guest_path = "");
-    const MntPair* GetMountFromHostPath(const std::string& host_path) {
+    // Shared ownership rather than a pointer into m_mnt_pairs: the lock is released as the
+    // lookup returns while the caller walks the backends, and Mount/Unmount mutate the vector
+    // meanwhile.
+    std::shared_ptr<const MntPair> GetMountFromHostPath(const std::string& host_path) {
         const auto host_norm = std::filesystem::path(host_path).generic_string();
         std::scoped_lock lock{m_mutex};
-        const auto it = std::ranges::find_if(m_mnt_pairs, [&](const MntPair& mount) {
-            const auto mnt_host = mount.host_path.generic_string();
+        const auto it = std::ranges::find_if(m_mnt_pairs, [&](const auto& mount) {
+            const auto mnt_host = mount->host_path.generic_string();
             return host_norm == mnt_host || host_norm.starts_with(mnt_host + "/");
         });
-        return it == m_mnt_pairs.end() ? nullptr : &*it;
+        return it == m_mnt_pairs.end() ? nullptr : *it;
     }
 
-    const MntPair* GetMount(std::string_view guest_path) {
+    std::shared_ptr<const MntPair> GetMount(std::string_view guest_path) {
         std::string normalized;
         if (guest_path.find("..") != std::string_view::npos ||
             guest_path.find("//") != std::string_view::npos) {
@@ -119,14 +122,14 @@ public:
         const auto it = std::ranges::find_if(m_mnt_pairs, [&](const auto& mount) {
             // When doing starts-with check, add a trailing slash to make sure we don't match
             // against only part of the mount path.
-            return guest_path == mount.mount || guest_path.starts_with(mount.mount + "/");
+            return guest_path == mount->mount || guest_path.starts_with(mount->mount + "/");
         });
-        return it == m_mnt_pairs.end() ? nullptr : &*it;
+        return it == m_mnt_pairs.end() ? nullptr : *it;
     }
 
 private:
     std::vector<std::string> CollectChildMountSegments(std::string_view dir);
-    std::vector<MntPair> m_mnt_pairs;
+    std::vector<std::shared_ptr<MntPair>> m_mnt_pairs;
     std::vector<std::filesystem::path> path_parts;
     tsl::robin_map<std::filesystem::path, std::filesystem::path> path_cache;
     std::mutex m_mutex;
