@@ -137,6 +137,24 @@ void DataBase::Close() {
     LOG_INFO(Render, "Cache dumped");
 }
 
+void DataBase::Clear() {
+    if (!IsOpened()) {
+        return;
+    }
+
+    std::error_code ec;
+    if (EmulatorSettings.IsPipelineCacheArchived()) {
+        mz_zip_end(&zip_ar);
+        std::filesystem::remove(cache_path, ec);
+        mz_zip_zero_struct(&zip_ar);
+        mz_zip_writer_init_file(&zip_ar, cache_path.string().c_str(), 0);
+    } else {
+        for (const auto& entry : std::filesystem::directory_iterator{cache_path, ec}) {
+            std::filesystem::remove(entry.path(), ec);
+        }
+    }
+}
+
 template <typename T>
 bool WriteVector(const BlobType type, std::filesystem::path&& path_, std::vector<T>&& v) {
     {
